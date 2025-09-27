@@ -1,0 +1,205 @@
+
+import numpy as np
+import pandas as pd
+import seaborn as sns
+import matplotlib.pyplot as plt
+import tensorflow as tf
+from tensorflow.keras.preprocessing.text import Tokenizer
+from tensorflow.keras.preprocessing.sequence import pad_sequences
+from tensorflow.keras.utils import to_categorical
+from tensorflow.keras.models import Sequential, load_model
+from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.losses import sparse_categorical_crossentropy
+from tensorflow.keras.layers import Embedding ,GRU, Input, Dense, TimeDistributed, Activation, RepeatVector, Bidirectional,LSTM, Dropout
+from collections import Counter
+from wordcloud import WordCloud
+from sklearn.model_selection import train_test_split
+
+
+
+
+# Read the contents of the English text file
+with open('/content/english-corpus.txt', 'r',encoding="utf8") as file:
+    english_lines = file.readlines()
+
+# Read the contents of the Urdu text file
+with open('/content/urdu-corpus.txt', 'r',encoding="utf8") as file:
+    urdu_lines = file.readlines()
+
+# Create a DataFrame
+df = pd.DataFrame({'English': english_lines, 'Urdu': urdu_lines})
+
+# Optional: Remove newline characters from the strings
+df['English'] = df['English'].str.strip()
+df['Urdu'] = df['Urdu'].str.strip()
+
+# Print the DataFrame
+print(df)
+
+
+
+
+# Separating the English and Urdu datasets
+eng = df['English']
+urdu = df['Urdu']
+
+eng_word_counter = Counter([word for sentence in eng for word in sentence.split()])
+print("Total count of English words:",len([word for sentence in eng for word in sentence.split()]))
+print("Count of distinct English words:",len(eng_word_counter))
+print("10 most common English words:",list(zip(*eng_word_counter.most_common(10)))[0])
+
+urdu_word_counter = Counter([word for sentence in urdu for word in sentence.split()])
+print("Total count of Urdu words:",len([word for sentence in urdu for word in sentence.split()]))
+print("Count of distinct Urdu words:",len(urdu_word_counter))
+print("10 most common Urdu words:",list(zip(*urdu_word_counter.most_common(10)))[0])
+
+
+
+
+def word_count(line):
+    return len(line.split())
+
+
+df['English_word_count'] = df['English'].apply(lambda x: word_count(x))
+df['Urdu_word_count'] = df['Urdu'].apply(lambda x: word_count(x))
+
+df['English_word_count']
+
+
+df['Urdu_word_count']
+
+
+
+
+def tokenize(x):
+    tokenizer = Tokenizer()
+    tokenizer.fit_on_texts(x)
+    return tokenizer.texts_to_sequences(x), tokenizer
+
+tokenized_urdu_sentences,urdu_tokenizer = tokenize(df['Urdu'])
+
+tokenized_urdu_sentences
+
+
+
+tokenized_english_sentences, english_tokenizer = tokenize( df['English'])
+
+tokenized_english_sentences
+
+import pickle
+# Save the tokenizer to a file
+with open('english_tokenizer.pkl', 'wb') as file:
+    pickle.dump(english_tokenizer, file)
+
+
+
+def pad(x):
+    return pad_sequences(x, maxlen = 10, padding = 'post')
+
+
+
+
+preproc_urdu_sentences = pad(tokenized_urdu_sentences)
+
+preproc_urdu_sentences[0]
+
+
+
+preproc_english_sentences = pad(tokenized_english_sentences)
+
+preproc_english_sentences[0]
+
+
+
+max_english_sequence_length = preproc_english_sentences.shape[1]
+max_urdu_sequence_length = preproc_urdu_sentences.shape[1]
+english_vocab_size = len(english_tokenizer.word_index)
+urdu_vocab_size = len(urdu_tokenizer.word_index)
+
+print("Max English sentence length:", max_english_sequence_length)
+print("Max urdu sentence length:", max_urdu_sequence_length)
+print("English vocabulary size:", english_vocab_size)
+print("urdu vocabulary size:", urdu_vocab_size)
+
+
+
+def bd_model(input_shape, output_sequence_length, urdu_vocab_size, english_vocab_size):
+
+    learning_rate = 0.001
+
+    # Build the layers
+    model = Sequential()
+    model.add(Embedding(english_vocab_size, 256, input_length=input_shape[1]))
+    model.add(Bidirectional(GRU(256, return_sequences=True)))
+    model.add(TimeDistributed(Dense(1024, activation='leaky_relu')))
+    model.add(Dropout(0.5))
+    model.add(TimeDistributed(Dense(urdu_vocab_size, activation='softmax')))
+    # Compile model
+    model.compile(loss=sparse_categorical_crossentropy,
+                  optimizer=Adam(learning_rate),
+                  metrics=['accuracy'])
+    return model
+
+
+
+
+# Train
+model = bd_model(
+    preproc_english_sentences.shape,
+    preproc_urdu_sentences.shape[1],
+    len(urdu_tokenizer.word_index)+1,
+    len(english_tokenizer.word_index)+1)
+
+model.summary()
+
+history=model.fit(preproc_english_sentences, preproc_urdu_sentences, batch_size=32, epochs=1, validation_split=0.3)
+
+
+
+
+model.save('english_to_urdu_translator_final.h5')
+
+
+
+def logits_to_text(logits, tokenizer):
+
+    index_to_words = {id: word for word, id in tokenizer.word_index.items()}
+    index_to_words[0] = '<PAD>'
+
+    return ' '.join([index_to_words[prediction] for prediction in np.argmax(logits, 1)])
+
+
+
+
+
+from tensorflow.keras.models import load_model
+translator_model = load_model('english_to_urdu_translator_final.h5')
+translator_model
+
+i=1
+
+print(preproc_english_sentences[i])
+print("Prediction:")
+prediction = translator_model.predict(preproc_english_sentences[i].reshape(1, -1))
+predicted_text = logits_to_text(prediction[0], urdu_tokenizer)
+print(predicted_text)
+
+print("\nCorrect Translation:")
+print(urdu[i])
+
+print("\nOriginal text:")
+print(eng[i])
+
+
+
+
+custom_english_sentence = "tell the truth"
+
+tokenized_custom_sentence = english_tokenizer.texts_to_sequences([custom_english_sentence])
+preprocessed_custom_sentence = pad(tokenized_custom_sentence)
+
+prediction = translator_model.predict(preprocessed_custom_sentence)
+predicted_text = logits_to_text(prediction[0], urdu_tokenizer)
+
+print("\nPredicted Urdu Translation:")
+print(predicted_text)
